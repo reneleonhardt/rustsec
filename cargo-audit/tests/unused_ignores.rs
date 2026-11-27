@@ -123,6 +123,66 @@ fn affected_ignores_still_suppress_vulnerabilities() {
     assert_eq!(fixture.run(&[]).status.code(), Some(1));
 }
 
+#[cfg(feature = "fix")]
+#[test]
+fn fix_updates_a_patchable_warning_unless_ignored() {
+    let fixture = Fixture::registry("0.1.0", "informational = \"notice\"");
+    let root = fixture.0.path();
+    fs::write(
+        root.join(".cargo/config.toml"),
+        "[net]\noffline = true\n[source.crates-io]\nreplace-with = \"vendor\"\n[source.vendor]\ndirectory = \"vendor\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n[lib]\npath = \"lib.rs\"\n[dependencies]\nexample = \"0\"\n[workspace]\nmembers = [\"member\"]\n",
+    )
+    .unwrap();
+    fs::write(root.join("lib.rs"), "").unwrap();
+    let member = root.join("member");
+    fs::create_dir(&member).unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\n[lib]\npath = \"lib.rs\"\n",
+    )
+    .unwrap();
+    fs::write(member.join("lib.rs"), "").unwrap();
+    let checksum = r#"{"files":{},"package":null}"#;
+    for version in ["0.1.0", "0.2.0"] {
+        let package = root.join(format!("vendor/example-{version}"));
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("lib.rs"), "").unwrap();
+        let manifest = format!(
+            "[package]\nname = \"example\"\nversion = \"{version}\"\n[lib]\npath = \"lib.rs\"\n"
+        );
+        fs::write(package.join("Cargo.toml"), manifest).unwrap();
+        fs::write(package.join(".cargo-checksum.json"), checksum).unwrap();
+    }
+
+    let lockfile = root.join("Cargo.lock");
+    let before = fs::read(&lockfile).unwrap();
+    for path in ["audit.lock", "member/Cargo.lock"] {
+        fs::write(root.join(path), &before).unwrap();
+        let copy = fixture.run(&["fix", "--file", path]);
+        assert_eq!(copy.status.code(), Some(2), "{}", stderr(&copy));
+        assert_eq!(fs::read(&lockfile).unwrap(), before);
+    }
+
+    let ignored = fixture.run(&["--ignore", ID, "fix"]);
+    assert_eq!(ignored.status.code(), Some(0), "{}", stderr(&ignored));
+    assert_eq!(fs::read(&lockfile).unwrap(), before);
+
+    let fixed = fixture.run(&["fix", "--file", "Cargo.lock"]);
+    assert_eq!(fixed.status.code(), Some(0), "{}", stderr(&fixed));
+    let lockfile = cargo_lock::Lockfile::load(&lockfile).unwrap();
+    let dependency = lockfile
+        .packages
+        .iter()
+        .find(|pkg| pkg.name.as_str() == "example")
+        .unwrap();
+    assert_eq!(dependency.version.to_string(), "0.2.0");
+}
+
 #[test]
 fn informational_and_filtered_advisories_still_need_ignores() {
     for metadata in [
