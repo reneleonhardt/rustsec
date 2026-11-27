@@ -167,7 +167,7 @@ impl AuditCommand {
 pub enum AuditSubcommand {
     /// `cargo audit fix` subcommand
     #[cfg(feature = "fix")]
-    #[command(about = "automatically upgrade vulnerable dependencies")]
+    #[command(about = "automatically upgrade dependencies with patchable advisories")]
     Fix(FixCommand),
 
     /// `cargo audit update-db` subcommand
