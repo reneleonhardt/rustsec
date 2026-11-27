@@ -1,9 +1,8 @@
 //! Offline CLI tests for identifying ignore entries no longer needed by a lockfile.
 
-use std::{
-    fs,
-    process::{Command, Output},
-};
+mod support;
+
+use std::{fs, process::Output};
 use tempfile::TempDir;
 
 const ID: &str = "RUSTSEC-2024-0001";
@@ -45,7 +44,7 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_cargo-audit"))
+        support::cargo_audit()
             .current_dir(self.0.path())
             .args([
                 "audit",

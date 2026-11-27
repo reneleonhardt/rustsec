@@ -1,5 +1,7 @@
 #![cfg(feature = "binary-scanning")]
 
+mod support;
+
 use std::path::PathBuf;
 
 use once_cell::sync::Lazy;
@@ -34,7 +36,7 @@ fn binaries_dir() -> PathBuf {
 
 /// Get a `Command` which executes `cargo audit bin` with the target binary
 fn cmd_runner() -> Command {
-    let mut runner = Command::new(env!("CARGO_BIN_EXE_cargo-audit"));
+    let mut runner = support::cargo_audit();
     runner
         .arg("audit")
         .arg("--db")
