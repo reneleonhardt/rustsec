@@ -96,8 +96,11 @@ impl FixCommand {
                 // If the path to Cargo.lock has been specified explicitly,
                 // run the `cargo update` command in that directory
                 if let Some(path) = self.cargo_lock_path() {
-                    // documentation on .current_dir() recommends canonicalizing the path
-                    let canonical_path = path.canonicalize().unwrap();
+                    let canonical_path = path.canonicalize()?;
+                    if !canonical_path.ends_with("Cargo.lock") {
+                        status_err!("`cargo audit fix --file` requires the project's Cargo.lock");
+                        return Ok(ExitCode::from(2));
+                    }
                     let dir = canonical_path.parent().unwrap();
                     command.current_dir(dir);
                 }

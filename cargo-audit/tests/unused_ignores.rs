@@ -153,6 +153,11 @@ fn fix_updates_a_patchable_warning_unless_ignored() {
 
     let lockfile = root.join("Cargo.lock");
     let before = fs::read(&lockfile).unwrap();
+    fs::write(root.join("audit.lock"), &before).unwrap();
+    let copy = fixture.run(&["fix", "--file", "audit.lock"]);
+    assert_eq!(copy.status.code(), Some(2), "{}", stderr(&copy));
+    assert_eq!(fs::read(&lockfile).unwrap(), before);
+
     let ignored = fixture.run(&["--ignore", ID, "fix"]);
     assert_eq!(ignored.status.code(), Some(0), "{}", stderr(&ignored));
     assert_eq!(fs::read(&lockfile).unwrap(), before);
