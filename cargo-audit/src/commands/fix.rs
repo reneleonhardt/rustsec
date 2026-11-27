@@ -42,20 +42,29 @@ impl FixCommand {
         self.file.as_deref()
     }
 
+    fn initial_lockfile(&self) -> io::Result<PathBuf> {
+        if let Some(path) = self.cargo_lock_path() {
+            return path.canonicalize();
+        }
+        let path = Path::new("Cargo.lock");
+        if path.try_exists()? || !Path::new("Cargo.toml").try_exists()? {
+            return path.canonicalize();
+        }
+
+        let workspace_lockfile = locate_workspace_lockfile(OsStr::new("cargo"), None)?;
+        if !self.dry_run && !workspace_lockfile.try_exists()? {
+            lockfile::generate().map_err(io::Error::other)?;
+        }
+        workspace_lockfile.canonicalize()
+    }
+
     /// Run the `cargo audit fix` subcommand with the given configuration
     pub fn run(self, mut config: AuditConfig) -> Result<ExitCode, Error> {
         let requested_path = self.cargo_lock_path();
-        let input_path = requested_path.or_else(|| self.dry_run.then(|| Path::new("Cargo.lock")));
-        let path = match lockfile::locate_or_generate(input_path) {
+        let mut path = match self.initial_lockfile() {
             Ok(path) => path,
             Err(e) => {
-                status_err!("{}", e);
-                return Ok(ExitCode::from(2));
-            }
-        };
-        let mut path = match path.canonicalize() {
-            Ok(path) => path,
-            Err(e) => {
+                let path = requested_path.unwrap_or_else(|| Path::new("Cargo.lock"));
                 status_err!("Couldn't load {}: {}", path.display(), e);
                 return Ok(ExitCode::from(2));
             }
@@ -213,11 +222,6 @@ fn workspace_update_target(
     explicit_path: bool,
     cargo: &OsStr,
 ) -> io::Result<(Option<PathBuf>, PathBuf)> {
-    #[derive(serde::Deserialize)]
-    struct Project {
-        root: PathBuf,
-    }
-
     let invalid_lockfile = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -228,6 +232,19 @@ fn workspace_update_target(
         return Err(invalid_lockfile());
     }
     let dir = explicit_path.then(|| lockfile.parent().unwrap());
+    let workspace_lockfile = locate_workspace_lockfile(cargo, dir)?;
+    if workspace_lockfile != lockfile && workspace_lockfile.canonicalize()? != lockfile {
+        return Err(invalid_lockfile());
+    }
+    Ok((dir.map(Path::to_path_buf), workspace_lockfile))
+}
+
+fn locate_workspace_lockfile(cargo: &OsStr, dir: Option<&Path>) -> io::Result<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Project {
+        root: PathBuf,
+    }
+
     let mut command = Command::new(cargo);
     if let Some(dir) = dir {
         command.current_dir(dir);
@@ -243,11 +260,7 @@ fn workspace_update_target(
         )));
     }
     let project: Project = serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;
-    let workspace_lockfile = project.root.with_file_name("Cargo.lock");
-    if workspace_lockfile != lockfile && workspace_lockfile.canonicalize()? != lockfile {
-        return Err(invalid_lockfile());
-    }
-    Ok((dir.map(Path::to_path_buf), workspace_lockfile))
+    Ok(project.root.with_file_name("Cargo.lock"))
 }
 
 struct FixTarget<'a>(&'a Id, &'a Package, &'a Versions);

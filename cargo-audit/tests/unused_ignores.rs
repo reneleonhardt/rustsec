@@ -167,14 +167,23 @@ fn fix_updates_a_patchable_warning_unless_ignored() {
         assert_eq!(copy.status.code(), Some(2), "{}", stderr(&copy));
         assert_eq!(fs::read(&lockfile).unwrap(), before);
     }
-    let member_fix = Command::new(env!("CARGO_BIN_EXE_cargo-audit"))
-        .current_dir(&member)
-        .args(["audit", "--db"])
-        .arg(root.join("db"))
-        .args(["--no-fetch", "--no-yanked", "fix"])
-        .output()
-        .unwrap();
+    let run_in_member = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_cargo-audit"))
+            .current_dir(&member)
+            .args(["audit", "--db"])
+            .arg(root.join("db"))
+            .args(["--no-fetch", "--no-yanked"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let member_fix = run_in_member(&["fix"]);
     assert_eq!(member_fix.status.code(), Some(2), "{}", stderr(&member_fix));
+    assert_eq!(fs::read(&lockfile).unwrap(), before);
+
+    fs::remove_file(member.join("Cargo.lock")).unwrap();
+    let ignored = run_in_member(&["--ignore", ID, "fix"]);
+    assert_eq!(ignored.status.code(), Some(0), "{}", stderr(&ignored));
     assert_eq!(fs::read(&lockfile).unwrap(), before);
 
     fs::remove_file(&lockfile).unwrap();
@@ -182,10 +191,6 @@ fn fix_updates_a_patchable_warning_unless_ignored() {
     assert_eq!(dry_run.status.code(), Some(2), "{}", stderr(&dry_run));
     assert!(!lockfile.exists());
     fs::write(&lockfile, &before).unwrap();
-
-    let ignored = fixture.run(&["--ignore", ID, "fix"]);
-    assert_eq!(ignored.status.code(), Some(0), "{}", stderr(&ignored));
-    assert_eq!(fs::read(&lockfile).unwrap(), before);
 
     let fixed = fixture.run(&["fix", "--file", "Cargo.lock"]);
     assert_eq!(fixed.status.code(), Some(0), "{}", stderr(&fixed));
