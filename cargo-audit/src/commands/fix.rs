@@ -29,7 +29,7 @@ use crate::{
 pub struct FixCommand {
     /// Path to `Cargo.lock`
     #[arg(short = 'f', long = "file", help = "Cargo lockfile to inspect")]
-    file: Option<PathBuf>,
+    pub(super) file: Option<PathBuf>,
 
     /// Perform a dry run
     #[arg(long = "dry-run", help = "perform a dry run for the fix")]

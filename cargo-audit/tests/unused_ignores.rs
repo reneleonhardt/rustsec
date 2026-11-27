@@ -163,9 +163,11 @@ fn fix_updates_a_patchable_warning_unless_ignored() {
     let before = fs::read(&lockfile).unwrap();
     for path in ["audit.lock", "member/Cargo.lock"] {
         fs::write(root.join(path), &before).unwrap();
-        let copy = fixture.run(&["fix", "--file", path]);
-        assert_eq!(copy.status.code(), Some(2), "{}", stderr(&copy));
-        assert_eq!(fs::read(&lockfile).unwrap(), before);
+        for args in [["fix", "--file", path], ["--file", path, "fix"]] {
+            let copy = fixture.run(&args);
+            assert_eq!(copy.status.code(), Some(2), "{}", stderr(&copy));
+            assert_eq!(fs::read(&lockfile).unwrap(), before);
+        }
     }
     let run_in_member = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_cargo-audit"))
