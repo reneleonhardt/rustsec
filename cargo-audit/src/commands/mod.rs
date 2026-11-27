@@ -142,13 +142,13 @@ pub struct AuditCommand {
 impl AuditCommand {
     /// Take the subcommand, passing the audit lockfile path through to `fix`.
     pub fn take_subcommand(&mut self) -> Option<AuditSubcommand> {
-        let subcommand = self.subcommand.take();
         #[cfg(feature = "fix")]
-        if let Some(AuditSubcommand::Fix(mut fix)) = subcommand {
-            fix.file = fix.file.or_else(|| self.file.take());
-            return Some(AuditSubcommand::Fix(fix));
+        if let Some(AuditSubcommand::Fix(fix)) = &mut self.subcommand
+            && fix.file.is_none()
+        {
+            fix.file = self.file.take();
         }
-        subcommand
+        self.subcommand.take()
     }
 
     /// Run the `cargo audit` subcommand with the given configuration

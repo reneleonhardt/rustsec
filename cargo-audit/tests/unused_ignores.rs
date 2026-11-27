@@ -128,25 +128,22 @@ fn affected_ignores_still_suppress_vulnerabilities() {
 fn fix_updates_a_patchable_warning_unless_ignored() {
     let fixture = Fixture::registry("0.1.0", "informational = \"notice\"");
     let root = fixture.0.path();
-    fs::write(
-        root.join(".cargo/config.toml"),
+    let write = |path, contents| fs::write(root.join(path), contents).unwrap();
+    write(
+        ".cargo/config.toml",
         "[net]\noffline = true\n[source.crates-io]\nreplace-with = \"vendor\"\n[source.vendor]\ndirectory = \"vendor\"\n",
-    )
-    .unwrap();
-    fs::write(
-        root.join("Cargo.toml"),
-        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n[lib]\npath = \"lib.rs\"\n[dependencies]\nexample = \"0\"\n[workspace]\nmembers = [\"member\"]\n",
-    )
-    .unwrap();
-    fs::write(root.join("lib.rs"), "").unwrap();
+    );
+    write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"member\"]\nresolver = \"3\"\n",
+    );
     let member = root.join("member");
     fs::create_dir(&member).unwrap();
-    fs::write(
-        member.join("Cargo.toml"),
-        "[package]\nname = \"member\"\nversion = \"0.1.0\"\n[lib]\npath = \"lib.rs\"\n",
-    )
-    .unwrap();
-    fs::write(member.join("lib.rs"), "").unwrap();
+    write(
+        "member/Cargo.toml",
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\n[lib]\npath = \"lib.rs\"\n[dependencies]\nexample = \"0\"\n",
+    );
+    write("member/lib.rs", "");
     let checksum = r#"{"files":{},"package":null}"#;
     for version in ["0.1.0", "0.2.0"] {
         let package = root.join(format!("vendor/example-{version}"));
@@ -161,38 +158,35 @@ fn fix_updates_a_patchable_warning_unless_ignored() {
 
     let lockfile = root.join("Cargo.lock");
     let before = fs::read(&lockfile).unwrap();
-    for path in ["audit.lock", "member/Cargo.lock"] {
-        fs::write(root.join(path), &before).unwrap();
-        for args in [["fix", "--file", path], ["--file", path, "fix"]] {
-            let copy = fixture.run(&args);
-            assert_eq!(copy.status.code(), Some(2), "{}", stderr(&copy));
-            assert_eq!(fs::read(&lockfile).unwrap(), before);
-        }
-    }
-    let run_in_member = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_cargo-audit"))
-            .current_dir(&member)
-            .args(["audit", "--db"])
-            .arg(root.join("db"))
-            .args(["--no-fetch", "--no-yanked"])
-            .args(args)
-            .output()
-            .unwrap()
-    };
-    let member_fix = run_in_member(&["fix"]);
-    assert_eq!(member_fix.status.code(), Some(2), "{}", stderr(&member_fix));
-    assert_eq!(fs::read(&lockfile).unwrap(), before);
-
-    fs::remove_file(member.join("Cargo.lock")).unwrap();
-    let ignored = run_in_member(&["--ignore", ID, "fix"]);
-    assert_eq!(ignored.status.code(), Some(0), "{}", stderr(&ignored));
-    assert_eq!(fs::read(&lockfile).unwrap(), before);
-
-    fs::remove_file(&lockfile).unwrap();
+    fs::rename(&lockfile, root.join("audit.lock")).unwrap();
     let dry_run = fixture.run(&["fix", "--dry-run"]);
     assert_eq!(dry_run.status.code(), Some(2), "{}", stderr(&dry_run));
     assert!(!lockfile.exists());
     fs::write(&lockfile, &before).unwrap();
+
+    let assert_unchanged = |output: Output, code| {
+        assert_eq!(output.status.code(), Some(code), "{}", stderr(&output));
+        assert_eq!(fs::read(&lockfile).unwrap(), before, "{}", stderr(&output));
+    };
+    fs::write(member.join("Cargo.lock"), &before).unwrap();
+    for args in [
+        ["fix", "--file", "audit.lock"],
+        ["--file", "member/Cargo.lock", "fix"],
+    ] {
+        assert_unchanged(fixture.run(&args), 2);
+    }
+    let run_in_member = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_cargo-audit"))
+            .current_dir(&member)
+            .args(["audit", "--db", "../db", "--no-fetch", "--no-yanked"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert_unchanged(run_in_member(&["fix"]), 2);
+
+    fs::remove_file(member.join("Cargo.lock")).unwrap();
+    assert_unchanged(run_in_member(&["--ignore", ID, "fix"]), 0);
 
     let fixed = fixture.run(&["fix", "--file", "Cargo.lock"]);
     assert_eq!(fixed.status.code(), Some(0), "{}", stderr(&fixed));

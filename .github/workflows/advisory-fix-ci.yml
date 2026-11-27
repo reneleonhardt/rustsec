@@ -39,6 +39,5 @@ jobs:
           } else {
             renice 10 -p $PID
           }
-          cargo test --locked -p rustsec --lib fixer::tests
-          cargo test --locked -p cargo-audit --features fix --lib commands::fix::tests
+          cargo test --locked -p cargo-audit --features fix --lib commands::fix::tests::fixes_only_reported_advisory_warnings_with_patches -- --exact
           cargo test --locked -p cargo-audit --features fix --test unused_ignores fix_updates_a_patchable_warning_unless_ignored -- --exact

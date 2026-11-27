@@ -61,7 +61,7 @@ impl FixCommand {
     /// Run the `cargo audit fix` subcommand with the given configuration
     pub fn run(self, mut config: AuditConfig) -> Result<ExitCode, Error> {
         let requested_path = self.cargo_lock_path();
-        let mut path = match self.initial_lockfile() {
+        let path = match self.initial_lockfile() {
             Ok(path) => path,
             Err(e) => {
                 let path = requested_path.unwrap_or_else(|| Path::new("Cargo.lock"));
@@ -91,9 +91,10 @@ impl FixCommand {
         }
 
         let mut has_unpatchable_advisory = false;
-        let mut failed_patches = 0;
+        let mut update_failed_to_start = false;
         let mut fixed_by_id = BTreeMap::<_, usize>::new();
-        let mut update_dir = None;
+        let update_dir = requested_path.and_then(|_| path.parent());
+        let mut workspace_lockfile: Option<PathBuf> = None;
 
         for FixTarget(id, package, versions) in advisories {
             if !dry_run {
@@ -108,30 +109,22 @@ impl FixCommand {
                 );
             } else {
                 // A previous update may have removed an affected version.
-                let lockfile = Lockfile::load(&path)?;
-                // TODO: allow specifying manifest path
+                let lockfile = Lockfile::load(workspace_lockfile.as_deref().unwrap_or(&path))?;
                 let fixer = Fixer::new(lockfile, None, path_to_cargo.clone());
                 let Some(mut command) = fixer.fix_command(package, versions, dry_run) else {
                     continue;
                 };
-                let dir = match &mut update_dir {
-                    Some(dir) => dir,
-                    slot => match workspace_update_target(
-                        &path,
-                        requested_path.is_some(),
-                        command.get_program(),
-                    ) {
-                        Ok((dir, workspace_lockfile)) => {
-                            path = workspace_lockfile;
-                            slot.insert(dir)
-                        }
-                        Err(e) => {
-                            status_err!("{}", e);
-                            return Ok(ExitCode::from(2));
-                        }
-                    },
-                };
-                if let Some(dir) = dir {
+                if workspace_lockfile.is_none() {
+                    workspace_lockfile =
+                        match checked_lockfile(&path, update_dir, command.get_program()) {
+                            Ok(lockfile) => Some(lockfile),
+                            Err(e) => {
+                                status_err!("{}", e);
+                                return Ok(ExitCode::from(2));
+                            }
+                        };
+                }
+                if let Some(dir) = update_dir {
                     command.current_dir(dir);
                 }
                 // When calling `.status()` the stdout and stderr are inherited from the parent,
@@ -139,7 +132,7 @@ impl FixCommand {
                 // to the user of `cargo audit fix`.
                 let status = command.status();
                 if let Err(e) = status {
-                    failed_patches += 1;
+                    update_failed_to_start = true;
                     status_warn!(
                         "Failed to run `cargo update` for package {}: {}",
                         package.name,
@@ -149,32 +142,26 @@ impl FixCommand {
             }
         }
 
-        if failed_patches != 0 {
+        if update_failed_to_start {
             return Ok(ExitCode::from(2));
         }
         if dry_run {
-            // When performing a dry run, the exit status is determined by whether we had any issues along the way
             Ok(if has_unpatchable_advisory {
                 ExitCode::FAILURE
             } else {
                 ExitCode::SUCCESS
             })
         } else {
-            // It is possible that some advisories we tried to fix actually weren't fixed,
-            // either because there is no semver-compatible fix or because Cargo.toml version specification
-            // is too restrictive (uses e.g. `=` or `=<` operators).
-            status_ok!(
-                "Verifying",
-                "that the advisories are fixed after updating dependencies"
-            );
+            status_ok!("Verifying", "which advisories were fixed");
             config.output.quiet = true;
             let mut auditor = Auditor::new(&config)?;
 
-            let report_after_fix = auditor.audit_lockfile(&path)?;
-            let mut remaining_advisories_count = 0;
+            let report_after_fix =
+                auditor.audit_lockfile(workspace_lockfile.as_deref().unwrap_or(&path))?;
+            let mut remaining = 0;
             let mut fixable_but_unfixed = Vec::new();
             for FixTarget(id, _, versions) in FixTarget::from_report(&report_after_fix) {
-                remaining_advisories_count += 1;
+                remaining += 1;
                 if let Some(count) = fixed_by_id.get_mut(id) {
                     *count = count.saturating_sub(1);
                 }
@@ -185,31 +172,22 @@ impl FixCommand {
             if !fixable_but_unfixed.is_empty() {
                 status_warn!(
                     "The following advisories have patched versions but could not be fixed:\n    {}\n\
-                    This usually occurs when the fixed version is not semver-compatible,\n\
-                    or the version range specified in your `Cargo.toml` is too restrictive\n\
-                    (e.g. uses `=` or `=<` operators) so the fixed version would not match it.",
+                    Check whether your Cargo.toml version requirements allow the patched versions.",
                     fixable_but_unfixed.join(", ")
                 );
             }
 
-            let fixed_advisories_count = fixed_by_id.values().sum::<usize>();
-            if fixed_advisories_count != 0 {
-                let advisory_word = if fixed_advisories_count == 1 {
-                    "advisory"
+            let fixed: usize = fixed_by_id.values().sum();
+            if fixed != 0 {
+                let noun = if fixed == 1 { "advisory" } else { "advisories" };
+                if remaining == 0 {
+                    status_ok!("Fixed", format!("{fixed} {noun}"));
                 } else {
-                    "advisories"
-                };
-                let fixed = format!("{fixed_advisories_count} {advisory_word}");
-                if remaining_advisories_count == 0 {
-                    status_ok!("Fixed", fixed);
-                } else {
-                    status_warn!(format!(
-                        "Fixed {fixed} ({remaining_advisories_count} remaining)"
-                    ));
+                    status_warn!(format!("Fixed {fixed} {noun} ({remaining} remaining)"));
                 }
             }
 
-            Ok(match remaining_advisories_count {
+            Ok(match remaining {
                 0 => ExitCode::SUCCESS,
                 _ => ExitCode::FAILURE,
             })
@@ -217,26 +195,17 @@ impl FixCommand {
     }
 }
 
-fn workspace_update_target(
-    lockfile: &Path,
-    explicit_path: bool,
-    cargo: &OsStr,
-) -> io::Result<(Option<PathBuf>, PathBuf)> {
-    let invalid_lockfile = || {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "`cargo audit fix` requires the workspace's Cargo.lock",
-        )
-    };
-    if !lockfile.ends_with("Cargo.lock") {
-        return Err(invalid_lockfile());
+fn checked_lockfile(lockfile: &Path, dir: Option<&Path>, cargo: &OsStr) -> io::Result<PathBuf> {
+    if lockfile.ends_with("Cargo.lock") {
+        let workspace_lockfile = locate_workspace_lockfile(cargo, dir)?;
+        if workspace_lockfile == lockfile || workspace_lockfile.canonicalize()? == lockfile {
+            return Ok(workspace_lockfile);
+        }
     }
-    let dir = explicit_path.then(|| lockfile.parent().unwrap());
-    let workspace_lockfile = locate_workspace_lockfile(cargo, dir)?;
-    if workspace_lockfile != lockfile && workspace_lockfile.canonicalize()? != lockfile {
-        return Err(invalid_lockfile());
-    }
-    Ok((dir.map(Path::to_path_buf), workspace_lockfile))
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "`cargo audit fix` requires the workspace's Cargo.lock",
+    ))
 }
 
 fn locate_workspace_lockfile(cargo: &OsStr, dir: Option<&Path>) -> io::Result<PathBuf> {

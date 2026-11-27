@@ -63,9 +63,8 @@ $ brew install cargo-audit
 
 ## `cargo audit fix` subcommand
 
-The experimental `cargo audit fix` command uses `cargo update` to upgrade
-dependencies in `Cargo.lock`. It handles vulnerabilities and `unmaintained`,
-`unsound`, and `notice` warnings with patched versions.
+The experimental `cargo audit fix` command updates `Cargo.lock` to fix
+vulnerabilities and patchable `unmaintained`, `unsound`, and `notice` warnings.
 
 Install `cargo-audit` with the `fix` feature enabled.
 

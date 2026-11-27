@@ -1,4 +1,4 @@
-//! Automatically attempt to fix dependencies affected by advisories
+//! Build `cargo update` commands for dependencies affected by advisories.
 //!
 //! This module is **experimental**, and its behavior may change in the future.
 
@@ -8,7 +8,7 @@ use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Auto-fixer for dependencies affected by advisories
+/// Builds update commands for affected dependencies.
 #[cfg_attr(docsrs, doc(cfg(feature = "fix")))]
 pub struct Fixer {
     lockfile: Lockfile,
@@ -52,8 +52,8 @@ impl Fixer {
         command
     }
 
-    /// Builds a `cargo update` command for affected versions of a package from the same source.
-    /// Returns `None` if the lockfile has no matching package.
+    /// Builds a `cargo update` command for affected versions from the package's source.
+    /// Returns `None` when no locked version matches.
     pub fn fix_command(
         &self,
         package: &Package,
