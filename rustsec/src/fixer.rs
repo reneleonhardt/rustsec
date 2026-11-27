@@ -3,7 +3,7 @@
 //! This module is **experimental**, and its behavior may change in the future.
 
 use crate::{advisory::Versions, vulnerability::Vulnerability};
-use cargo_lock::{Lockfile, Package};
+use cargo_lock::{Lockfile, Package, SourceId};
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -63,7 +63,7 @@ impl Fixer {
         let ranges = OnceCell::new();
         let mut packages = self.lockfile.packages.iter().filter(|pkg| {
             pkg.name == package.name
-                && pkg.source == package.source
+                && same_source(pkg.source.as_ref(), package.source.as_ref())
                 && ranges
                     .get_or_init(|| crate::osv::ranges_for_advisory(versions))
                     .iter()
@@ -92,6 +92,15 @@ impl Fixer {
         // Treat all lockfile package IDs as positional arguments.
         command.arg("--");
         command
+    }
+}
+
+fn same_source(a: Option<&SourceId>, b: Option<&SourceId>) -> bool {
+    match (a, b) {
+        // Compare the Git reference without the locked commit.
+        (Some(a), Some(b)) => a.kind() == b.kind() && a.url() == b.url(),
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -153,20 +162,34 @@ mod tests {
     }
 
     #[test]
-    fn fix_command_uses_the_git_reference_without_the_commit_fragment() {
-        for query in ["", "?branch=feature%2Ftest%23tag"] {
-            let url = format!("git+https://example.org/fixture{query}");
+    fn fix_command_matches_git_references_across_commits() {
+        let url = "git+https://example.org/fixture";
+        let branch = "?branch=feature%2Ftest%23tag";
+        let commit = "1234567890abcdef";
+        for (reported, locked, revision, matches) in [
+            ("", "", commit, true),
+            (branch, branch, commit, true),
+            (branch, "?branch=other", commit, false),
+            (branch, branch, "fedcba0987654321", true),
+        ] {
             let lockfile: Lockfile = format!(
-                "version = 3\n[[package]]\nname = \"fixture\"\nversion = \"1.0.0\"\nsource = \"{url}#1234567890abcdef\""
+                "version = 3\n[[package]]\nname = \"fixture\"\nversion = \"1.0.0\"\nsource = \"{url}{locked}#{revision}\""
             )
             .parse()
             .unwrap();
-            let package = lockfile.packages[0].clone();
-            let command = Fixer::new(lockfile, None, None)
-                .fix_command(&package, &Versions::default(), true)
-                .unwrap();
-            let expected = format!("{url}#fixture@1.0.0");
-            assert_eq!(command.get_args().last().unwrap(), expected.as_str());
+            let package = Package {
+                source: Some(format!("{url}{reported}#{commit}").parse().unwrap()),
+                ..lockfile.packages[0].clone()
+            };
+            let command =
+                Fixer::new(lockfile, None, None).fix_command(&package, &Versions::default(), true);
+            let target = command.as_ref().and_then(|cmd| cmd.get_args().last());
+            let expected = format!("{url}{reported}#fixture@1.0.0");
+            assert_eq!(
+                target,
+                matches.then_some(expected.as_ref()),
+                "{reported} vs {locked}#{revision}"
+            );
         }
     }
 
