@@ -2,8 +2,10 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
+    io,
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{Command, ExitCode, Stdio},
 };
 
 use cargo_lock::{Lockfile, Package};
@@ -73,6 +75,7 @@ impl FixCommand {
         let mut has_unpatchable_advisory = false;
         let mut failed_patches = 0;
         let mut fixed_by_id = BTreeMap::<_, usize>::new();
+        let mut update_dir = None;
 
         for FixTarget(id, package, versions) in advisories {
             if !dry_run {
@@ -93,15 +96,17 @@ impl FixCommand {
                 let Some(mut command) = fixer.fix_command(package, versions, dry_run) else {
                     continue;
                 };
-                // If the path to Cargo.lock has been specified explicitly,
-                // run the `cargo update` command in that directory
                 if let Some(path) = self.cargo_lock_path() {
-                    let canonical_path = path.canonicalize()?;
-                    if !canonical_path.ends_with("Cargo.lock") {
-                        status_err!("`cargo audit fix --file` requires the project's Cargo.lock");
-                        return Ok(ExitCode::from(2));
-                    }
-                    let dir = canonical_path.parent().unwrap();
+                    let dir = match &mut update_dir {
+                        Some(dir) => dir,
+                        slot => match workspace_update_dir(path, command.get_program()) {
+                            Ok(dir) => slot.insert(dir),
+                            Err(e) => {
+                                status_err!("{}", e);
+                                return Ok(ExitCode::from(2));
+                            }
+                        },
+                    };
                     command.current_dir(dir);
                 }
                 // When calling `.status()` the stdout and stderr are inherited from the parent,
@@ -185,6 +190,42 @@ impl FixCommand {
             })
         }
     }
+}
+
+fn workspace_update_dir(path: &Path, cargo: &OsStr) -> io::Result<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Project {
+        root: PathBuf,
+    }
+
+    let lockfile = path.canonicalize()?;
+    let invalid_lockfile = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "`cargo audit fix --file` requires the workspace's Cargo.lock",
+        )
+    };
+    if !lockfile.ends_with("Cargo.lock") {
+        return Err(invalid_lockfile());
+    }
+    let dir = lockfile.parent().unwrap();
+    let output = Command::new(cargo)
+        .current_dir(dir)
+        .args(["locate-project", "--workspace", "--message-format=json"])
+        .stderr(Stdio::inherit())
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "`cargo locate-project` exited with {}",
+            output.status
+        )));
+    }
+    let project: Project = serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;
+    let workspace_lockfile = project.root.with_file_name("Cargo.lock");
+    if workspace_lockfile != lockfile && workspace_lockfile.canonicalize()? != lockfile {
+        return Err(invalid_lockfile());
+    }
+    Ok(dir.to_path_buf())
 }
 
 struct FixTarget<'a>(&'a Id, &'a Package, &'a Versions);

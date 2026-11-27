@@ -135,10 +135,18 @@ fn fix_updates_a_patchable_warning_unless_ignored() {
     .unwrap();
     fs::write(
         root.join("Cargo.toml"),
-        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n[lib]\npath = \"lib.rs\"\n[dependencies]\nexample = \"0\"\n",
+        "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n[lib]\npath = \"lib.rs\"\n[dependencies]\nexample = \"0\"\n[workspace]\nmembers = [\"member\"]\n",
     )
     .unwrap();
     fs::write(root.join("lib.rs"), "").unwrap();
+    let member = root.join("member");
+    fs::create_dir(&member).unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\n[lib]\npath = \"lib.rs\"\n",
+    )
+    .unwrap();
+    fs::write(member.join("lib.rs"), "").unwrap();
     let checksum = r#"{"files":{},"package":null}"#;
     for version in ["0.1.0", "0.2.0"] {
         let package = root.join(format!("vendor/example-{version}"));
@@ -153,16 +161,18 @@ fn fix_updates_a_patchable_warning_unless_ignored() {
 
     let lockfile = root.join("Cargo.lock");
     let before = fs::read(&lockfile).unwrap();
-    fs::write(root.join("audit.lock"), &before).unwrap();
-    let copy = fixture.run(&["fix", "--file", "audit.lock"]);
-    assert_eq!(copy.status.code(), Some(2), "{}", stderr(&copy));
-    assert_eq!(fs::read(&lockfile).unwrap(), before);
+    for path in ["audit.lock", "member/Cargo.lock"] {
+        fs::write(root.join(path), &before).unwrap();
+        let copy = fixture.run(&["fix", "--file", path]);
+        assert_eq!(copy.status.code(), Some(2), "{}", stderr(&copy));
+        assert_eq!(fs::read(&lockfile).unwrap(), before);
+    }
 
     let ignored = fixture.run(&["--ignore", ID, "fix"]);
     assert_eq!(ignored.status.code(), Some(0), "{}", stderr(&ignored));
     assert_eq!(fs::read(&lockfile).unwrap(), before);
 
-    let fixed = fixture.run(&["fix"]);
+    let fixed = fixture.run(&["fix", "--file", "Cargo.lock"]);
     assert_eq!(fixed.status.code(), Some(0), "{}", stderr(&fixed));
     let lockfile = cargo_lock::Lockfile::load(&lockfile).unwrap();
     let dependency = lockfile
