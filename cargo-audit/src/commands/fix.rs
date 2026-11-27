@@ -44,10 +44,19 @@ impl FixCommand {
 
     /// Run the `cargo audit fix` subcommand with the given configuration
     pub fn run(self, mut config: AuditConfig) -> Result<ExitCode, Error> {
-        let path = match lockfile::locate_or_generate(self.cargo_lock_path()) {
+        let requested_path = self.cargo_lock_path();
+        let input_path = requested_path.or_else(|| self.dry_run.then(|| Path::new("Cargo.lock")));
+        let path = match lockfile::locate_or_generate(input_path) {
             Ok(path) => path,
             Err(e) => {
                 status_err!("{}", e);
+                return Ok(ExitCode::from(2));
+            }
+        };
+        let mut path = match path.canonicalize() {
+            Ok(path) => path,
+            Err(e) => {
+                status_err!("Couldn't load {}: {}", path.display(), e);
                 return Ok(ExitCode::from(2));
             }
         };
@@ -96,17 +105,24 @@ impl FixCommand {
                 let Some(mut command) = fixer.fix_command(package, versions, dry_run) else {
                     continue;
                 };
-                if let Some(path) = self.cargo_lock_path() {
-                    let dir = match &mut update_dir {
-                        Some(dir) => dir,
-                        slot => match workspace_update_dir(path, command.get_program()) {
-                            Ok(dir) => slot.insert(dir),
-                            Err(e) => {
-                                status_err!("{}", e);
-                                return Ok(ExitCode::from(2));
-                            }
-                        },
-                    };
+                let dir = match &mut update_dir {
+                    Some(dir) => dir,
+                    slot => match workspace_update_target(
+                        &path,
+                        requested_path.is_some(),
+                        command.get_program(),
+                    ) {
+                        Ok((dir, workspace_lockfile)) => {
+                            path = workspace_lockfile;
+                            slot.insert(dir)
+                        }
+                        Err(e) => {
+                            status_err!("{}", e);
+                            return Ok(ExitCode::from(2));
+                        }
+                    },
+                };
+                if let Some(dir) = dir {
                     command.current_dir(dir);
                 }
                 // When calling `.status()` the stdout and stderr are inherited from the parent,
@@ -192,25 +208,31 @@ impl FixCommand {
     }
 }
 
-fn workspace_update_dir(path: &Path, cargo: &OsStr) -> io::Result<PathBuf> {
+fn workspace_update_target(
+    lockfile: &Path,
+    explicit_path: bool,
+    cargo: &OsStr,
+) -> io::Result<(Option<PathBuf>, PathBuf)> {
     #[derive(serde::Deserialize)]
     struct Project {
         root: PathBuf,
     }
 
-    let lockfile = path.canonicalize()?;
     let invalid_lockfile = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "`cargo audit fix --file` requires the workspace's Cargo.lock",
+            "`cargo audit fix` requires the workspace's Cargo.lock",
         )
     };
     if !lockfile.ends_with("Cargo.lock") {
         return Err(invalid_lockfile());
     }
-    let dir = lockfile.parent().unwrap();
-    let output = Command::new(cargo)
-        .current_dir(dir)
+    let dir = explicit_path.then(|| lockfile.parent().unwrap());
+    let mut command = Command::new(cargo);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
+    let output = command
         .args(["locate-project", "--workspace", "--message-format=json"])
         .stderr(Stdio::inherit())
         .output()?;
@@ -225,7 +247,7 @@ fn workspace_update_dir(path: &Path, cargo: &OsStr) -> io::Result<PathBuf> {
     if workspace_lockfile != lockfile && workspace_lockfile.canonicalize()? != lockfile {
         return Err(invalid_lockfile());
     }
-    Ok(dir.to_path_buf())
+    Ok((dir.map(Path::to_path_buf), workspace_lockfile))
 }
 
 struct FixTarget<'a>(&'a Id, &'a Package, &'a Versions);

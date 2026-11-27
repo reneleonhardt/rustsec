@@ -73,11 +73,11 @@ Install `cargo-audit` with the `fix` feature enabled.
 $ cargo install cargo-audit --features=fix
 ```
 
-Run `cargo audit fix` in your project.
+Run `cargo audit fix` from your workspace root.
 
 <img src="https://raw.githubusercontent.com/RustSec/cargo-audit/c857beb/img/screenshot-fix.png" alt="Screenshot" style="max-width:100%;">
 
-To preview the dependency updates, run `cargo audit fix --dry-run`.
+To preview updates to an existing lockfile, run `cargo audit fix --dry-run`.
 
 ## `cargo audit bin` subcommand
 

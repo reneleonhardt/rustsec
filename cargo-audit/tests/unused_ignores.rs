@@ -167,6 +167,21 @@ fn fix_updates_a_patchable_warning_unless_ignored() {
         assert_eq!(copy.status.code(), Some(2), "{}", stderr(&copy));
         assert_eq!(fs::read(&lockfile).unwrap(), before);
     }
+    let member_fix = Command::new(env!("CARGO_BIN_EXE_cargo-audit"))
+        .current_dir(&member)
+        .args(["audit", "--db"])
+        .arg(root.join("db"))
+        .args(["--no-fetch", "--no-yanked", "fix"])
+        .output()
+        .unwrap();
+    assert_eq!(member_fix.status.code(), Some(2), "{}", stderr(&member_fix));
+    assert_eq!(fs::read(&lockfile).unwrap(), before);
+
+    fs::remove_file(&lockfile).unwrap();
+    let dry_run = fixture.run(&["fix", "--dry-run"]);
+    assert_eq!(dry_run.status.code(), Some(2), "{}", stderr(&dry_run));
+    assert!(!lockfile.exists());
+    fs::write(&lockfile, &before).unwrap();
 
     let ignored = fixture.run(&["--ignore", ID, "fix"]);
     assert_eq!(ignored.status.code(), Some(0), "{}", stderr(&ignored));
