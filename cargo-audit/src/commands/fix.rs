@@ -126,7 +126,7 @@ impl FixCommand {
             // is too restrictive (uses e.g. `=` or `=<` operators).
             status_ok!(
                 "Verifying",
-                "that the vulnerabilities are fixed after updating dependencies"
+                "that the advisories are fixed after updating dependencies"
             );
             config.output.quiet = true;
             let mut auditor = Auditor::new(&config)?;
@@ -148,25 +148,25 @@ impl FixCommand {
                 );
             }
 
-            let remaining_vulns_count = report_after_fix.vulnerabilities.list.len();
-            let fixed_vulns_count = report
+            let remaining_advisories_count = report_after_fix.vulnerabilities.list.len();
+            let fixed_advisories_count = report
                 .vulnerabilities
                 .list
                 .len()
-                .saturating_sub(remaining_vulns_count);
-            if fixed_vulns_count != 0 {
-                if remaining_vulns_count == 0 {
-                    status_ok!("Fixed", "{} vulnerabilities", fixed_vulns_count);
+                .saturating_sub(remaining_advisories_count);
+            if fixed_advisories_count != 0 {
+                if remaining_advisories_count == 0 {
+                    status_ok!("Fixed", "{} advisories", fixed_advisories_count);
                 } else {
                     status_warn!(
-                        "Fixed {} vulnerabilities but {} remain",
-                        fixed_vulns_count,
-                        remaining_vulns_count
+                        "Fixed {} advisories but {} remain",
+                        fixed_advisories_count,
+                        remaining_advisories_count
                     );
                 }
             }
 
-            Ok(match remaining_vulns_count {
+            Ok(match remaining_advisories_count {
                 0 => ExitCode::SUCCESS,
                 _ => ExitCode::FAILURE,
             })
