@@ -4,6 +4,7 @@
 
 use crate::{advisory::Versions, vulnerability::Vulnerability};
 use cargo_lock::{Lockfile, Package};
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -59,10 +60,14 @@ impl Fixer {
         versions: &Versions,
         dry_run: bool,
     ) -> Option<Command> {
+        let ranges = OnceCell::new();
         let mut packages = self.lockfile.packages.iter().filter(|pkg| {
             pkg.name == package.name
                 && pkg.source == package.source
-                && versions.is_vulnerable(&pkg.version)
+                && ranges
+                    .get_or_init(|| crate::osv::ranges_for_advisory(versions))
+                    .iter()
+                    .any(|range| range.affects(&pkg.version))
         });
         let first = packages.next()?;
         let mut command = self.update_command(dry_run);
@@ -96,10 +101,18 @@ impl Fixer {
 /// We need to pass these to `cargo update` because otherwise
 /// the package specification will be ambiguous, and it will refuse to do anything.
 fn pkgid(pkg: &Package) -> String {
-    match pkg.source.as_ref() {
-        Some(source) => format!("{}#{}@{}", source, pkg.name, pkg.version),
-        None => format!("{}@{}", pkg.name, pkg.version),
+    let Some(source) = &pkg.source else {
+        return format!("{}@{}", pkg.name, pkg.version);
+    };
+    if let Some(reference) = source.git_reference() {
+        // The fragment in a Cargo package ID names the package and version.
+        let url = source.url();
+        return match reference.pretty_ref(true) {
+            Some(reference) => format!("git+{url}?{reference}#{}@{}", pkg.name, pkg.version),
+            None => format!("git+{url}#{}@{}", pkg.name, pkg.version),
+        };
     }
+    format!("{}#{}@{}", source, pkg.name, pkg.version)
 }
 
 #[cfg(test)]
@@ -137,6 +150,24 @@ mod tests {
         assert_eq!(targets, expected);
         let fixer = Fixer::new(other_registry, None, None);
         assert!(fixer.fix_command(&package, &versions, false).is_none());
+    }
+
+    #[test]
+    fn fix_command_uses_the_git_reference_without_the_commit_fragment() {
+        for query in ["", "?branch=feature%2Ftest%23tag"] {
+            let url = format!("git+https://example.org/fixture{query}");
+            let lockfile: Lockfile = format!(
+                "version = 3\n[[package]]\nname = \"fixture\"\nversion = \"1.0.0\"\nsource = \"{url}#1234567890abcdef\""
+            )
+            .parse()
+            .unwrap();
+            let package = lockfile.packages[0].clone();
+            let command = Fixer::new(lockfile, None, None)
+                .fix_command(&package, &Versions::default(), true)
+                .unwrap();
+            let expected = format!("{url}#fixture@1.0.0");
+            assert_eq!(command.get_args().last().unwrap(), expected.as_str());
+        }
     }
 
     #[test]

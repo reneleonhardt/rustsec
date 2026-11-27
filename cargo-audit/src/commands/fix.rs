@@ -75,7 +75,9 @@ impl FixCommand {
         let mut fixed_by_id = BTreeMap::<_, usize>::new();
 
         for FixTarget(id, package, versions) in advisories {
-            *fixed_by_id.entry(id).or_default() += 1;
+            if !dry_run {
+                *fixed_by_id.entry(id).or_default() += 1;
+            }
             if versions.patched().is_empty() {
                 has_unpatchable_advisory = true;
                 status_warn!(
