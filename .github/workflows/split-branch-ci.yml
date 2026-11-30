@@ -1,0 +1,42 @@
+name: Check RustSec update targeting
+
+on:
+  push:
+    branches: [feat/rustsec-update-package-source-CI]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Rust ${{ matrix.rust }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        rust: [stable]
+        include:
+          - os: ubuntu-latest
+            rust: "1.95.0"
+    env:
+      RUSTFLAGS: -D warnings
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install ${{ matrix.rust }} --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Run focused tests
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($IsWindows) {
+            (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
+          } else {
+            renice 10 -p $PID
+          }
+          cargo test --locked -p rustsec --lib fixer::tests
